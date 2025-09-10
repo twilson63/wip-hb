@@ -1,0 +1,236 @@
+name: HBOS CI/CD Pipeline (Hype Runtime)
+
+on:
+  push:
+    branches: [ main, develop ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, develop ]
+
+env:
+  HYPE_VERSION: "latest"
+
+jobs:
+  # Code quality and linting
+  quality-check:
+    name: Code Quality
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Lua tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.4 luarocks
+          sudo luarocks install luacheck
+          sudo luarocks install stylua
+
+      - name: Install Hype runtime
+        run: |
+          curl -sSL https://raw.githubusercontent.com/twilson63/hype/main/install.sh | bash
+          echo "$HOME/.hype/bin" >> $GITHUB_PATH
+
+      - name: Lint Lua code
+        run: |
+          luacheck src/ --globals hype --std lua54 --max-line-length 120
+
+      - name: Format check
+        run: |
+          if command -v stylua >/dev/null 2>&1; then
+            stylua --check src/
+          else
+            echo "Stylua not available, skipping format check"
+          fi
+
+      - name: Security scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+
+  # Test suite execution
+  test:
+    name: Test Suite
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Hype runtime
+        run: |
+          curl -sSL https://raw.githubusercontent.com/twilson63/hype/main/install.sh | bash
+          echo "$HOME/.hype/bin" >> $GITHUB_PATH
+
+      - name: Install ANS-104 plugin
+        run: |
+          cd /tmp
+          git clone https://github.com/twilson63/hype-plugin-ans104.git
+          cd hype-plugin-ans104
+          go build -buildmode=plugin -o ans104.so ans104.go
+          mkdir -p $HOME/.hype/plugins
+          cp ans104.so $HOME/.hype/plugins/
+
+      - name: Run tests
+        run: |
+          hype run tests/hype_runner.lua --plugins ans104
+
+      - name: Performance benchmarks
+        run: |
+          hype run tests/hype_runner.lua --plugins ans104 --type performance --benchmark
+
+  # Cross-platform builds
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: [quality-check, test]
+    strategy:
+      matrix:
+        target:
+          - linux-amd64
+          - linux-arm64  
+          - darwin-amd64
+          - darwin-arm64
+          - windows-amd64
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Hype runtime
+        run: |
+          curl -sSL https://raw.githubusercontent.com/twilson63/hype/main/install.sh | bash
+          echo "$HOME/.hype/bin" >> $GITHUB_PATH
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y upx-ucl
+
+      - name: Build binary
+        run: |
+          export GOOS=$(echo ${{ matrix.target }} | cut -d'-' -f1)
+          export GOARCH=$(echo ${{ matrix.target }} | cut -d'-' -f2)
+          
+          if [ "$GOOS" = "windows" ]; then
+            EXT=".exe"
+          else
+            EXT=""
+          fi
+          
+          hype build hbos.lua -o "dist/hbos-${{ matrix.target }}$EXT"
+          
+          # Compress binary
+          upx --best "dist/hbos-${{ matrix.target }}$EXT" || true
+          
+          # Generate checksum
+          sha256sum "dist/hbos-${{ matrix.target }}$EXT" > "dist/hbos-${{ matrix.target }}$EXT.sha256"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hbos-${{ matrix.target }}
+          path: |
+            dist/hbos-${{ matrix.target }}*
+
+  # Integration tests with real Hyperbeam nodes
+  integration-test:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Hype runtime
+        run: |
+          curl -sSL https://raw.githubusercontent.com/twilson63/hype/main/install.sh | bash
+          echo "$HOME/.hype/bin" >> $GITHUB_PATH
+
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: hbos-linux-amd64
+          path: dist/
+
+      - name: Make binary executable
+        run: chmod +x dist/hbos-linux-amd64
+
+      - name: Run integration tests
+        run: |
+          # Test basic CLI functionality
+          ./dist/hbos-linux-amd64 --version
+          ./dist/hbos-linux-amd64 --help
+          
+          # Test configuration
+          export HBOS_DEBUG=1
+          timeout 10s ./dist/hbos-linux-amd64 --url https://forward.computer || true
+
+  # Package and release
+  package:
+    name: Package Release
+    runs-on: ubuntu-latest
+    needs: [build, integration-test]
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts/
+
+      - name: Package release
+        run: |
+          mkdir -p release
+          
+          for target_dir in artifacts/hbos-*; do
+            target=$(basename "$target_dir")
+            cd "$target_dir"
+            
+            if [[ "$target" == *"windows"* ]]; then
+              zip -j "../release/${target}.zip" hbos-* ../../../LICENSE ../../../README.md
+            else
+              tar -czf "../release/${target}.tar.gz" hbos-* -C ../../../ LICENSE README.md
+            fi
+            
+            cd - > /dev/null
+          done
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: |
+            release/*
+            install-hype.sh
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(github.ref, 'alpha') || contains(github.ref, 'beta') || contains(github.ref, 'rc') }}
+
+  # Update installation scripts
+  update-installers:
+    name: Update Installation Scripts
+    runs-on: ubuntu-latest
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Update version in install script
+        run: |
+          VERSION=${GITHUB_REF#refs/tags/v}
+          sed -i "s/HBOS_VERSION=\"[^\"]*\"/HBOS_VERSION=\"$VERSION\"/" install-hype.sh
+
+      - name: Commit and push updated scripts
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add install-hype.sh
+          git commit -m "Update installation script for version ${GITHUB_REF#refs/tags/v}" || exit 0
+          git push origin HEAD:main

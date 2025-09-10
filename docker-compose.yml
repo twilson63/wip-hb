@@ -1,0 +1,188 @@
+version: '3.8'
+
+services:
+  # Development environment with Hype runtime
+  hbos-dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    volumes:
+      - ./src:/workspace/src:rw
+      - ./hbos.lua:/workspace/hbos.lua:rw
+      - ./hype.json:/workspace/hype.json:rw
+      - ./tests:/workspace/tests:rw
+      - ./scripts:/workspace/scripts:rw
+      - hbos_dev_cache:/workspace/cache
+      - hbos_dev_build:/workspace/dist
+    environment:
+      - HBOS_ENV=development
+      - HBOS_LOG_LEVEL=debug
+      - DEBUG=1
+      - WALLET=/workspace/test-wallet.json
+    ports:
+      - "3000:3000"
+      - "9229:9229"  # Debug port
+    working_dir: /workspace
+    command: ["./scripts/dev-server.sh", "watch"]
+    profiles:
+      - dev
+
+  # Testing environment with Hype runtime
+  hbos-test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: hype-builder
+    volumes:
+      - .:/workspace:rw
+      - hbos_test_cache:/workspace/cache
+    environment:
+      - HBOS_ENV=test
+      - HBOS_LOG_LEVEL=info
+    working_dir: /workspace
+    command: ["./hype-build.sh", "test"]
+    profiles:
+      - test
+
+  # Production environment
+  hbos:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    volumes:
+      - hbos_config:/home/hbos/.config/hbos
+      - hbos_cache:/home/hbos/.cache/hbos
+      - hbos_data:/home/hbos/.local/share/hbos
+    environment:
+      - HBOS_LOG_LEVEL=info
+      - HBOS_CONFIG_PATH=/home/hbos/.config/hbos/config.json
+      - WALLET=/home/hbos/wallet.json
+      - URL=https://forward.computer
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "hbos", "--version"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    profiles:
+      - prod
+
+  # Build service for CI/CD
+  hbos-build:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: hype-builder
+    volumes:
+      - .:/workspace:rw
+      - hbos_build_cache:/workspace/.cache
+      - hbos_releases:/workspace/releases
+    environment:
+      - DEBUG=1
+    working_dir: /workspace
+    command: ["./hype-build.sh", "build-all", "release"]
+    profiles:
+      - build
+
+  # Interactive development shell
+  hbos-shell:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    volumes:
+      - .:/workspace:rw
+      - hbos_shell_home:/home/hbos
+    environment:
+      - HBOS_LOG_LEVEL=debug
+      - DEBUG=1
+      - TERM=xterm-256color
+    working_dir: /workspace
+    stdin_open: true
+    tty: true
+    command: ["bash"]
+    profiles:
+      - shell
+
+  # Mock services for testing
+  mockserver:
+    image: mockserver/mockserver:mockserver-5.15.0
+    ports:
+      - "1080:1080"
+    environment:
+      - MOCKSERVER_LOG_LEVEL=INFO
+    profiles:
+      - test
+      - dev
+
+  # Redis for caching (optional)
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    profiles:
+      - dev
+      - test
+
+  # Nginx for serving static files and proxying
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./docker/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./releases:/usr/share/nginx/html/releases:ro
+      - nginx_cache:/var/cache/nginx
+    depends_on:
+      - hbos
+    profiles:
+      - prod
+
+  # Documentation server
+  docs:
+    image: nginx:alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./docs:/usr/share/nginx/html:ro
+      - ./docker/nginx-docs.conf:/etc/nginx/conf.d/default.conf:ro
+    profiles:
+      - docs
+
+volumes:
+  hbos_config:
+    driver: local
+  hbos_cache:
+    driver: local
+  hbos_data:
+    driver: local
+  hbos_dev_cache:
+    driver: local
+  hbos_dev_build:
+    driver: local
+  hbos_test_cache:
+    driver: local
+  hbos_build_cache:
+    driver: local
+  hbos_releases:
+    driver: local
+  hbos_shell_home:
+    driver: local
+  redis_data:
+    driver: local
+  nginx_cache:
+    driver: local
+
+networks:
+  default:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16

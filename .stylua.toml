@@ -1,0 +1,17 @@
+# StyLua configuration for HBOS
+
+# Column width for line breaking
+column_width = 100
+
+# Indentation
+indent_type = "Spaces"
+indent_width = 4
+
+# Quote style
+quote_style = "AutoPreferDouble"
+
+# Function call parentheses
+call_parentheses = "Always"
+
+# Collapse simple statements
+collapse_simple_statement = "Never"

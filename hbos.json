@@ -1,0 +1,5 @@
+{
+  "kty": "RSA",
+  "n": "sample-key-data-for-testing-purposes-only",
+  "e": "AQAB"
+}

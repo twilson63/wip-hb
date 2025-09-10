@@ -1,0 +1,223 @@
+name: HBOS CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+  release:
+    types: [ published ]
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  # Dependency and environment check
+  check:
+    name: Check Dependencies
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Install Hype Runtime
+      run: |
+        curl -fsSL https://get.hype.ar | sh
+        echo "$HOME/.local/bin" >> $GITHUB_PATH
+        
+    - name: Install ANS-104 Plugin
+      run: |
+        hype plugin install hype-plugin-ans104 || echo "Plugin installation failed, continuing..."
+        
+    - name: Check Dependencies
+      run: |
+        chmod +x hype-build.sh
+        ./hype-build.sh check
+
+  # Linting and code quality
+  lint:
+    name: Lint and Format Check
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Install Lua Tools
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y luarocks lua5.4 lua5.4-dev
+        sudo luarocks install luacheck
+        
+    - name: Install StyLua
+      run: |
+        curl -L -o stylua.zip https://github.com/JohnnyMorganz/StyLua/releases/latest/download/stylua-linux-x86_64.zip
+        unzip stylua.zip
+        sudo mv stylua /usr/local/bin/
+        chmod +x /usr/local/bin/stylua
+        
+    - name: Install Hype Runtime
+      run: |
+        curl -fsSL https://get.hype.ar | sh
+        echo "$HOME/.local/bin" >> $GITHUB_PATH
+        
+    - name: Run Linting
+      run: |
+        luacheck src/ hbos.lua --config .luacheckrc || true
+        hype check hbos.lua --plugins ans104 || true
+        
+    - name: Check Code Formatting
+      run: |
+        stylua --check src/ hbos.lua --config-path .stylua.toml || true
+
+  # Testing
+  test:
+    name: Run Tests
+    runs-on: ubuntu-latest
+    needs: check
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Install Hype Runtime
+      run: |
+        curl -fsSL https://get.hype.ar | sh
+        echo "$HOME/.local/bin" >> $GITHUB_PATH
+        
+    - name: Install ANS-104 Plugin
+      run: |
+        hype plugin install hype-plugin-ans104 || true
+        
+    - name: Run Tests
+      run: |
+        chmod +x hype-build.sh
+        ./hype-build.sh test
+
+  # Build for multiple platforms
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: [check, lint, test]
+    strategy:
+      matrix:
+        profile: [dev, release, minimal]
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Install Build Dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y upx-ucl build-essential
+        
+    - name: Install Hype Runtime
+      run: |
+        curl -fsSL https://get.hype.ar | sh
+        echo "$HOME/.local/bin" >> $GITHUB_PATH
+        
+    - name: Install ANS-104 Plugin
+      run: |
+        hype plugin install hype-plugin-ans104 || true
+        
+    - name: Build for Current Platform
+      run: |
+        chmod +x hype-build.sh
+        ./hype-build.sh build ${{ matrix.profile }}
+        
+    - name: Upload Build Artifacts
+      uses: actions/upload-artifact@v3
+      with:
+        name: hbos-${{ matrix.profile }}-${{ runner.os }}
+        path: |
+          dist/
+          releases/
+        retention-days: 7
+
+  # Cross-platform build
+  build-all:
+    name: Build All Platforms
+    runs-on: ubuntu-latest
+    needs: [check, lint, test]
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Install Build Dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y upx-ucl build-essential
+        
+    - name: Install Hype Runtime
+      run: |
+        curl -fsSL https://get.hype.ar | sh
+        echo "$HOME/.local/bin" >> $GITHUB_PATH
+        
+    - name: Install ANS-104 Plugin
+      run: |
+        hype plugin install hype-plugin-ans104 || true
+        
+    - name: Build All Platforms
+      run: |
+        chmod +x hype-build.sh
+        ./hype-build.sh build-all release
+        
+    - name: Generate Checksums
+      run: |
+        cd releases/
+        find . -name "*.tar.gz" -o -name "*.zip" | xargs sha256sum > checksums.sha256
+        
+    - name: Upload Release Artifacts
+      uses: actions/upload-artifact@v3
+      with:
+        name: hbos-release-all-platforms
+        path: |
+          releases/
+        retention-days: 30
+
+  # Security scan
+  security:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Run Trivy vulnerability scanner
+      uses: aquasecurity/trivy-action@master
+      with:
+        scan-type: 'fs'
+        scan-ref: '.'
+        format: 'sarif'
+        output: 'trivy-results.sarif'
+        
+    - name: Upload Trivy scan results to GitHub Security tab
+      uses: github/codeql-action/upload-sarif@v2
+      if: always()
+      with:
+        sarif_file: 'trivy-results.sarif'
+
+  # Release
+  release:
+    name: Create Release
+    runs-on: ubuntu-latest
+    needs: [build-all, security]
+    if: github.event_name == 'release'
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Download Release Artifacts
+      uses: actions/download-artifact@v3
+      with:
+        name: hbos-release-all-platforms
+        path: releases/
+        
+    - name: Upload Release Assets
+      uses: softprops/action-gh-release@v1
+      with:
+        files: |
+          releases/*.tar.gz
+          releases/*.zip
+          releases/checksums.sha256
+        generate_release_notes: true
+        draft: false
+        prerelease: ${{ contains(github.ref, 'alpha') || contains(github.ref, 'beta') || contains(github.ref, 'rc') }}

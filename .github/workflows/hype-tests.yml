@@ -1,0 +1,382 @@
+name: Hype Runtime Tests
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+  schedule:
+    # Run tests daily at 2 AM UTC
+    - cron: '0 2 * * *'
+
+env:
+  HYPE_VERSION: latest
+  NODE_VERSION: 18
+  RUST_VERSION: stable
+
+jobs:
+  # Install Hype runtime in CI environment
+  setup-hype:
+    name: Setup Hype Runtime
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Cache Hype installation
+      uses: actions/cache@v3
+      with:
+        path: |
+          ~/.hype
+          ~/.cargo/bin/hype
+        key: ${{ runner.os }}-hype-${{ env.HYPE_VERSION }}
+        restore-keys: |
+          ${{ runner.os }}-hype-
+
+    - name: Install Rust (for Hype)
+      uses: actions-rs/toolchain@v1
+      with:
+        toolchain: ${{ env.RUST_VERSION }}
+        override: true
+        components: rustfmt, clippy
+
+    - name: Install Hype runtime (Linux/macOS)
+      if: runner.os != 'Windows'
+      run: |
+        if [ ! -f ~/.cargo/bin/hype ]; then
+          echo "Installing Hype runtime..."
+          curl -sSL https://install.hype.rs | sh
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+        else
+          echo "Hype runtime already installed"
+        fi
+        hype --version
+
+    - name: Install Hype runtime (Windows)
+      if: runner.os == 'Windows'
+      run: |
+        if (!(Test-Path "$env:USERPROFILE\.cargo\bin\hype.exe")) {
+          Write-Host "Installing Hype runtime..."
+          Invoke-WebRequest -Uri https://install.hype.rs/windows | Invoke-Expression
+          $env:PATH += ";$env:USERPROFILE\.cargo\bin"
+          echo "$env:USERPROFILE\.cargo\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        } else {
+          Write-Host "Hype runtime already installed"
+        }
+        hype --version
+
+    - name: Install ANS-104 plugin
+      run: |
+        hype plugin install hype-plugin-ans104
+        hype plugin list
+
+    - name: Verify Hype installation
+      run: |
+        hype --version
+        hype info
+        hype plugin list
+
+  # Run comprehensive test suite with Hype
+  test-hype-runtime:
+    name: Test with Hype Runtime
+    runs-on: ${{ matrix.os }}
+    needs: setup-hype
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        test-type: [unit, integration, performance]
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Restore Hype cache
+      uses: actions/cache@v3
+      with:
+        path: |
+          ~/.hype
+          ~/.cargo/bin/hype
+        key: ${{ runner.os }}-hype-${{ env.HYPE_VERSION }}
+
+    - name: Setup PATH (Linux/macOS)
+      if: runner.os != 'Windows'
+      run: echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+
+    - name: Setup PATH (Windows)
+      if: runner.os == 'Windows'
+      run: echo "$env:USERPROFILE\.cargo\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+    - name: Verify Hype and plugins
+      run: |
+        hype --version
+        hype plugin list
+
+    - name: Run ${{ matrix.test-type }} tests
+      run: |
+        hype run tests/hype_runner.lua --plugins ans104 --type ${{ matrix.test-type }} --verbose
+      env:
+        HYPE_LOG_LEVEL: info
+        HYPE_TEST_MODE: ci
+
+    - name: Upload test results
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: test-results-${{ matrix.os }}-${{ matrix.test-type }}
+        path: |
+          test-results.json
+          test-logs.txt
+
+  # Test fallback mode (without Hype)
+  test-fallback-mode:
+    name: Test Fallback Mode
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Install Lua
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y lua5.4 luarocks
+
+    - name: Run tests in fallback mode
+      run: |
+        lua tests/hype_runner.lua --type unit --verbose
+      env:
+        HYPE_FALLBACK_MODE: true
+
+  # Performance benchmarking
+  benchmark-performance:
+    name: Performance Benchmarks
+    runs-on: ubuntu-latest
+    needs: setup-hype
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Restore Hype cache
+      uses: actions/cache@v3
+      with:
+        path: |
+          ~/.hype
+          ~/.cargo/bin/hype
+        key: ${{ runner.os }}-hype-${{ env.HYPE_VERSION }}
+
+    - name: Setup PATH
+      run: echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+
+    - name: Run performance benchmarks
+      run: |
+        hype run tests/hype_runner.lua --plugins ans104 --type performance --benchmark
+
+    - name: Generate performance report
+      run: |
+        hype run scripts/generate_perf_report.lua
+
+    - name: Upload performance results
+      uses: actions/upload-artifact@v4
+      with:
+        name: performance-benchmarks
+        path: |
+          performance-report.json
+          performance-report.html
+
+  # Security and compliance tests
+  security-tests:
+    name: Security Tests
+    runs-on: ubuntu-latest
+    needs: setup-hype
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Restore Hype cache
+      uses: actions/cache@v3
+      with:
+        path: |
+          ~/.hype
+          ~/.cargo/bin/hype
+        key: ${{ runner.os }}-hype-${{ env.HYPE_VERSION }}
+
+    - name: Setup PATH
+      run: echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+
+    - name: Run security tests
+      run: |
+        hype run tests/hype_runner.lua --plugins ans104 --type security
+
+    - name: Check for security vulnerabilities
+      run: |
+        # Run security audit on dependencies
+        hype audit
+        
+        # Check for secrets in code
+        if command -v truffleHog >/dev/null 2>&1; then
+          truffleHog --regex --entropy=False .
+        fi
+
+  # Test binary builds
+  test-binary-builds:
+    name: Test Binary Builds
+    runs-on: ${{ matrix.os }}
+    needs: test-hype-runtime
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Restore Hype cache
+      uses: actions/cache@v3
+      with:
+        path: |
+          ~/.hype
+          ~/.cargo/bin/hype
+        key: ${{ runner.os }}-hype-${{ env.HYPE_VERSION }}
+
+    - name: Setup PATH (Linux/macOS)
+      if: runner.os != 'Windows'
+      run: echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+
+    - name: Setup PATH (Windows)
+      if: runner.os == 'Windows'
+      run: echo "$env:USERPROFILE\.cargo\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+    - name: Build binary
+      run: |
+        hype build --target standalone --output dist/hbos-${{ runner.os }}
+
+    - name: Test binary execution
+      run: |
+        ./dist/hbos-${{ runner.os }} --version
+        ./dist/hbos-${{ runner.os }} --help
+
+    - name: Validate binary size
+      run: |
+        ls -lah dist/hbos-${{ runner.os }}
+        # Binary should be reasonably sized (< 50MB)
+        size=$(stat --format="%s" dist/hbos-${{ runner.os }} 2>/dev/null || stat -f "%z" dist/hbos-${{ runner.os }})
+        max_size=$((50 * 1024 * 1024))  # 50MB
+        if [ $size -gt $max_size ]; then
+          echo "Binary too large: ${size} bytes (max: ${max_size})"
+          exit 1
+        fi
+
+    - name: Upload binaries
+      uses: actions/upload-artifact@v4
+      with:
+        name: hbos-binary-${{ runner.os }}
+        path: dist/hbos-*
+
+  # Integration tests with external services
+  integration-tests:
+    name: External Integration Tests
+    runs-on: ubuntu-latest
+    needs: setup-hype
+    if: github.event_name == 'schedule' || github.event_name == 'push'
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Restore Hype cache
+      uses: actions/cache@v3
+      with:
+        path: |
+          ~/.hype
+          ~/.cargo/bin/hype
+        key: ${{ runner.os }}-hype-${{ env.HYPE_VERSION }}
+
+    - name: Setup PATH
+      run: echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+
+    - name: Test Hyperbeam node connectivity
+      run: |
+        hype run tests/integration/test_hyperbeam_connectivity.lua
+
+    - name: Test AO network integration
+      run: |
+        hype run tests/integration/test_ao_network.lua
+
+  # Generate comprehensive test report
+  generate-report:
+    name: Generate Test Report
+    runs-on: ubuntu-latest
+    needs: [test-hype-runtime, test-fallback-mode, benchmark-performance, security-tests]
+    if: always()
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Download all test artifacts
+      uses: actions/download-artifact@v4
+      with:
+        path: test-artifacts
+
+    - name: Generate comprehensive report
+      run: |
+        hype run scripts/generate-test-report.lua test-artifacts/
+
+    - name: Upload test report
+      uses: actions/upload-artifact@v4
+      with:
+        name: comprehensive-test-report
+        path: |
+          test-report.html
+          test-report.json
+
+    - name: Comment on PR with results
+      if: github.event_name == 'pull_request'
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require('fs');
+          try {
+            const report = JSON.parse(fs.readFileSync('test-report.json', 'utf8'));
+            const comment = `
+            ## 🧪 Hype Runtime Test Results
+            
+            **Overall Status:** ${report.success ? '✅ PASSED' : '❌ FAILED'}
+            
+            ### Test Summary
+            - **Total Tests:** ${report.total}
+            - **Passed:** ${report.passed}
+            - **Failed:** ${report.failed}
+            - **Duration:** ${report.duration}ms
+            
+            ### Runtime Performance
+            - **Hype Runtime:** ${report.hype_available ? '✅ Available' : '❌ Not Available'}
+            - **ANS-104 Plugin:** ${report.ans104_available ? '✅ Available' : '❌ Not Available'}
+            - **Startup Time:** ${report.startup_time}ms
+            - **Memory Usage:** ${report.memory_usage}KB
+            
+            ### Platform Results
+            ${Object.entries(report.platforms).map(([os, result]) => 
+              `- **${os}:** ${result.success ? '✅' : '❌'} (${result.passed}/${result.total})`
+            ).join('\n')}
+            
+            [View detailed report](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            `;
+            
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: comment
+            });
+          } catch (error) {
+            console.log('Could not read test report:', error.message);
+          }

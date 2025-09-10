@@ -1,0 +1,90 @@
+{
+  "name": "hbos",
+  "version": "0.1.0",
+  "description": "Hyperbeam AO CLI Client - A REPL-style CLI for interacting with AO processes",
+  "author": "Hyperbeam Team",
+  "license": "MIT",
+  "entry": "hbos.lua",
+  "runtime": {
+    "version": "latest",
+    "features": [
+      "http",
+      "json", 
+      "crypto",
+      "fs",
+      "kv",
+      "time",
+      "signal"
+    ]
+  },
+  "plugins": [
+    {
+      "name": "hype-plugin-ans104",
+      "version": "^0.1.0",
+      "required": true,
+      "config": {
+        "enable_signing": true,
+        "enable_validation": true,
+        "default_gateway": "https://arweave.net",
+        "compression": true
+      }
+    }
+  ],
+  "build": {
+    "target": "standalone",
+    "output": "dist/hbos",
+    "optimization": "size",
+    "embed_runtime": true,
+    "compress": true,
+    "platforms": [
+      "linux-x64",
+      "linux-arm64", 
+      "darwin-x64",
+      "darwin-arm64",
+      "windows-x64"
+    ],
+    "upx": {
+      "enabled": true,
+      "level": "9"
+    }
+  },
+  "dev": {
+    "watch": [
+      "hbos.lua",
+      "src/**/*.lua"
+    ],
+    "reload": true,
+    "args": ["--debug"]
+  },
+  "test": {
+    "patterns": [
+      "tests/**/*_test.lua",
+      "tests/**/test_*.lua"
+    ],
+    "setup": "tests/setup.lua",
+    "timeout": 30000
+  },
+  "env": {
+    "HBOS_CONFIG_PATH": "./config/hbos.toml",
+    "HBOS_LOG_LEVEL": "info",
+    "HBOS_CACHE_DIR": "./cache"
+  },
+  "package": {
+    "include": [
+      "hbos.lua",
+      "src/**/*.lua",
+      "config/**/*.toml",
+      "README.md",
+      "LICENSE",
+      "CHANGELOG.md"
+    ],
+    "exclude": [
+      "tests/**",
+      "examples/**",
+      "docs/**",
+      "*.md",
+      "package*.json",
+      "Makefile"
+    ]
+  }
+}
